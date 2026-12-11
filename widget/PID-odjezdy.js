@@ -16,6 +16,7 @@ const API_KEY = "SEM_VLOZ_KLIC";
 const DEFAULT_STOP = "Anděl";
 const MINUTES_AHEAD = 60;
 const WROCLAW_DATA = "https://kosoldrich-hash.github.io/wroclaw-odjezdy"; // adresa GitHub Pages s daty pro Wrocław
+const UPDATE_URL = "https://raw.githubusercontent.com/kosoldrich-hash/wroclaw-odjezdy/claude/project-thread-tli33q/widget/PID-odjezdy.js"; // odkud se stahuje aktualizace
 // =====================
 
 const fm = FileManager.local();
@@ -1264,6 +1265,32 @@ ${error ? `<div class="err">⚠️ ${esc(error)}</div>` : ""}
   await wv.present(true);
 }
 
+// ---------- AKTUALIZACE SKRIPTU ----------
+async function updateScript() {
+  const a = new Alert();
+  try {
+    const req = new Request(UPDATE_URL + "?t=" + Date.now());
+    req.timeoutInterval = 30;
+    let code = await req.loadString();
+    if (req.response.statusCode !== 200 || !code.includes("PID odjezdy")) throw new Error("stažení selhalo (" + req.response.statusCode + ")");
+    code = code.replace('const API_KEY = "SEM_VLOZ_KLIC";', 'const API_KEY = "' + API_KEY + '";');
+    const file = Script.name() + ".js";
+    let f = FileManager.iCloud(), path = f.joinPath(f.documentsDirectory(), file);
+    if (!f.fileExists(path)) { f = FileManager.local(); path = f.joinPath(f.documentsDirectory(), file); }
+    const oldVer = (f.fileExists(path) ? f.readString(path) : "").split("\n")[0].match(/v\d+\s*$/);
+    const newVer = code.split("\n")[0].match(/v\d+\s*$/);
+    f.writeString(path, code);
+    a.title = "✅ Aktualizováno";
+    a.message = (oldVer ? oldVer[0].trim() + " → " : "") + (newVer ? newVer[0].trim() : "nová verze")
+      + ". Zavři skript a spusť ho znovu.";
+  } catch (e) {
+    a.title = "⚠️ Aktualizace se nepovedla";
+    a.message = e.message;
+  }
+  a.addAction("OK");
+  await a.present();
+}
+
 // ---------- TABULKA V APLIKACI ----------
 async function showTable(stop, deps, error) {
   let next = null;
@@ -1293,6 +1320,14 @@ async function showTable(stop, deps, error) {
   table.addRow(change);
 
   if (error) { const r = new UITableRow(); r.addText("⚠️ " + error); table.addRow(r); }
+  const tableEnd = () => {
+    const up = new UITableRow();
+    up.dismissOnSelect = true;
+    up.onSelect = () => { next = { action: "update" }; };
+    const u = up.addText("🔄 Aktualizovat skript", "stáhne nejnovější verzi, API klíč zůstane");
+    u.titleColor = Color.gray();
+    table.addRow(up);
+  };
   const EMO = { 0: "🚋", 1: "🚇", 2: "🚆", 3: "🚌", 4: "⛴️", 7: "🚡", 11: "🚎" };
   const now = Date.now();
   for (const d of deps) {
@@ -1314,6 +1349,7 @@ async function showTable(stop, deps, error) {
     if (delay > 0) t.titleColor = Color.red();
     table.addRow(r);
   }
+  tableEnd();
   await table.present();
   return next;
 }
@@ -1345,6 +1381,7 @@ if (config.runsInWidget && ROUTE_PARAM) {
   while (true) {
     if (next && next.action === "pick") await pickStop();
     if (next && next.action === "trip") await showTrip(next.info, currentStop().name);
+    if (next && next.action === "update") { await updateScript(); break; }
     if (next && next.action === "route") await showRoute({ to: next.to || null, fromStop: !!next.fromStop });
     const stop = currentStop();
     const { deps, error } = await load(stop);
