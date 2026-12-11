@@ -70,6 +70,8 @@ def download_gtfs():
             print("  x", u, "ZIP bez GTFS")
             continue
         text = data.decode("utf-8", "ignore").replace("\\/", "/")
+        for m in list(re.finditer(r"\.zip", text))[:3]:
+            print("    ctx:", text[max(0, m.start() - 160):m.end() + 10].replace("\n", " "))
         links = re.findall(r"""[^"'\s<>()]+?\.zip""", text)
         links = [urllib.parse.urljoin(u, l) for l in links if "gtfs" in l.lower() or "rozklad" in l.lower()]
         print("  .", u, "->", len(links), "odkazu na ZIP")
@@ -181,6 +183,13 @@ def main():
             continue
         by_trip[st["trip_id"]].append((int(st["stop_sequence"]), st["stop_id"], to_min(t), st.get("pickup_type", "")))
     print("tripů se zastávkami:", len(by_trip))
+    cal = read_csv(zf, "calendar.txt")
+    if cal:
+        print("calendar:", min(c["start_date"] for c in cal), "-", max(c["end_date"] for c in cal))
+    cd = read_csv(zf, "calendar_dates.txt")
+    if cd:
+        print("calendar_dates:", min(c["date"] for c in cd), "-", max(c["date"] for c in cd))
+    print("aktivní služby:", {d.isoformat(): len(active[d]) for d in dates})
 
     route_list, route_idx = [], {}
 
