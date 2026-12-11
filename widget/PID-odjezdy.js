@@ -1,7 +1,7 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
 // icon-color: blue; icon-glyph: train;
-// PID odjezdy – widget pro Scriptable (iOS)  v12
+// PID odjezdy – widget pro Scriptable (iOS)  v13
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -579,7 +579,9 @@ async function showRoute(preset) {
 const ROUTE_CSS = `
 :root{color-scheme:light dark;--bg:#fff;--fg:#111;--sub:#8e8e93;--line:#e5e5ea;--field:#f2f2f7;--acc:#007aff;--red:#e53935}
 @media(prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--line:#2c2c2e;--field:#1c1c1e;--acc:#0a84ff}}
-body{margin:0;font:16px -apple-system,system-ui;background:var(--bg);color:var(--fg);-webkit-user-select:none}
+body{margin:0;font:16px -apple-system,system-ui;background:var(--bg);color:var(--fg)}
+.item,.it,.chip,.fld,.ctx,.btn,.seg,.back{-webkit-user-select:none;user-select:none}
+input{-webkit-user-select:text;user-select:text}
 .top{position:sticky;top:0;background:var(--bg);padding:14px 14px 10px;border-bottom:1px solid var(--line);z-index:3}
 h1{font-size:22px;margin:0 0 10px}
 .card{background:var(--field);border-radius:14px;display:flex;align-items:center}
@@ -755,9 +757,11 @@ function routePage(D) {
       if (MY && editing !== "home" && editing !== "work" && !((editing === "to" ? from : to) || {}).my) h += add("📍", MY, "aktuální poloha");
       for (const k of Object.keys(SLOT)) if (ST.fav[k] && editing !== k) h += add(SLOT[k].split(" ")[0], ST.fav[k], SLOT[k].split(" ")[1]);
       if (ST.recent.length) { h += '<div class="sec">Naposledy</div>'; for (const p of ST.recent) h += add("🕘", p); }
-      if (D.loc) {
-        const near = STOPS.map(s => ({ s, d: dist(D.loc[0], D.loc[1], s.lat, s.lon) })).sort((a, b) => a.d - b.d).slice(0, 6).filter(x => x.d < 3000);
-        if (near.length) { h += '<div class="sec">📍 Zastávky v okolí</div>'; for (const x of near) h += add(SEMO[x.s.t] || "🚏", { name: x.s.n, lat: x.s.lat, lon: x.s.lon }, x.s.m, x.d); }
+      const other = editing === "from" ? to : from;
+      const base = D.loc || (other && !other.my ? [other.lat, other.lon] : D.center);
+      {
+        const near = STOPS.map(s => ({ s, d: dist(base[0], base[1], s.lat, s.lon) })).sort((a, b) => a.d - b.d).slice(0, 8).filter(x => x.d < 3000);
+        if (near.length) { h += '<div class="sec">📍 Zastávky ' + (D.loc ? "v okolí" : "poblíž") + '</div>'; for (const x of near) h += add(SEMO[x.s.t] || "🚏", { name: x.s.n, lat: x.s.lat, lon: x.s.lon }, x.s.m, x.d); }
       }
     } else {
       const a = [], b = [];
