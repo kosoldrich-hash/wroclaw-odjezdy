@@ -1,7 +1,7 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
 // icon-color: blue; icon-glyph: train;
-// PID odjezdy – widget pro Scriptable (iOS)  v13
+// PID odjezdy – widget pro Scriptable (iOS)  v14
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -607,6 +607,10 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:11px 14px;border-r
 .nm{font-weight:600}.sb{font-size:13px;color:var(--sub);margin-top:2px}
 .dist{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
 .back{color:var(--acc);font-weight:600;margin-bottom:8px}
+.fld.act{background:color-mix(in srgb,var(--acc) 14%,transparent);border-radius:14px;box-shadow:inset 0 0 0 2px var(--acc)}
+.fld.act .lb{color:var(--acc);font-weight:700}
+.fld .qin{margin:0;padding:4px 0;background:transparent;border-radius:0;font-weight:600}
+.hint{font-size:13px;color:var(--sub);margin-top:8px}.hint b{color:var(--acc)}
 .ctx{display:flex;align-items:center;gap:10px;background:var(--field);border-radius:12px;padding:10px 12px;margin-bottom:2px}
 .ctx .lb{color:var(--sub);font-size:13px;width:46px;flex:none}
 .ctx .v{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -730,11 +734,17 @@ function routePage(D) {
 
   // --- hledání místa ---
   function renderEdit() {
-    const title = editing === "from" ? "Odkud" : editing === "to" ? "Kam" : "Nastavit " + SLOT[editing];
-    const other = editing === "from" ? to : from;
-    const ctx = other && editing !== "home" && editing !== "work"
-      ? '<div class="ctx" onclick="R.edit(\'' + (editing === "from" ? "to" : "from") + '\')"><span class="lb">' + (editing === "from" ? "Kam" : "Odkud") + '</span><span class="v">' + (other.my ? "📍 " : "🚏 ") + esc(other.name) + '</span><span class="chg">změnit</span></div>' : "";
-    app.innerHTML = '<div class="top"><div class="back" onclick="R.cancel()">‹ Zpět</div><h1>' + title + '</h1>' + ctx + '<input id="q" placeholder="Zastávka, adresa nebo místo…" autocomplete="off" autocorrect="off"></div><div id="list"></div>';
+    const slot = editing === "home" || editing === "work";
+    const inp = ph => '<input id="q" class="qin" placeholder="' + ph + '" autocomplete="off" autocorrect="off">';
+    const fRow = (k, label, p, ph) => editing === k
+      ? '<div class="fld act"><span class="lb">' + label + '</span>' + inp(p ? esc(p.name) : ph) + "</div>"
+      : '<div class="fld" onclick="R.edit(\'' + k + '\')"><span class="lb">' + label + '</span><span class="v' + (p ? "" : " ph") + '">'
+        + (p ? (p.my ? "📍 " : "") + esc(p.name) : ph) + "</span></div>";
+    const box = slot
+      ? '<h1>Nastavit ' + SLOT[editing] + '</h1><div class="card"><div class="fields">' + fRow(editing, SLOT[editing].split(" ")[1], null, "Zastávka nebo adresa…") + "</div></div>"
+      : '<div class="card"><div class="fields">' + fRow("from", "Odkud", from, "Odkud jedeš?") + fRow("to", "Kam", to, "Kam pojedeš?") + "</div></div>"
+        + '<div class="hint">' + (editing === "from" ? "⬆️ Vybíráš <b>start</b> (Odkud)" : "⬇️ Vybíráš <b>cíl</b> (Kam)") + "</div>";
+    app.innerHTML = '<div class="top"><div class="back" onclick="R.cancel()">‹ Zpět</div>' + box + '</div><div id="list"></div>';
     const q = document.getElementById("q");
     q.addEventListener("input", onInput);
     setTimeout(() => q.focus(), 200);
