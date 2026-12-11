@@ -1,4 +1,7 @@
-// PID odjezdy – widget pro Scriptable (iOS)  v8
+// Variables used by Scriptable.
+// These must be at the very top of the file. Do not edit.
+// icon-color: blue; icon-glyph: train;
+// PID odjezdy – widget pro Scriptable (iOS)  v9
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -1285,8 +1288,9 @@ async function updateScript() {
     const file = Script.name() + ".js";
     let f = FileManager.iCloud(), path = f.joinPath(f.documentsDirectory(), file);
     if (!f.fileExists(path)) { f = FileManager.local(); path = f.joinPath(f.documentsDirectory(), file); }
-    const oldVer = (f.fileExists(path) ? f.readString(path) : "").split("\n")[0].match(/v\d+\s*$/);
-    const newVer = code.split("\n")[0].match(/v\d+\s*$/);
+    const verOf = txt => { const m = String(txt).match(/PID odjezdy[^\n]*\s(v\d+)\s*\n/); return m ? [m[1]] : null; };
+    const oldVer = verOf(f.fileExists(path) ? f.readString(path) : "");
+    const newVer = verOf(code);
     f.writeString(path, code);
     a.title = "✅ Aktualizováno";
     a.message = (oldVer ? oldVer[0].trim() + " → " : "") + (newVer ? newVer[0].trim() : "nová verze")
