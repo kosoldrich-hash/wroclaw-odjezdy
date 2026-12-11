@@ -1,7 +1,7 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
 // icon-color: blue; icon-glyph: train;
-// PID odjezdy – widget pro Scriptable (iOS)  v11
+// PID odjezdy – widget pro Scriptable (iOS)  v12
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -519,12 +519,30 @@ async function routeMessage(m, state) {
   throw new Error("Neznámý požadavek");
 }
 
+const ROUTE_LOADING = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>:root{color-scheme:light dark}body{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+font:17px -apple-system,system-ui;color:#8e8e93;background:#fff}@media(prefers-color-scheme:dark){body{background:#000}}
+.sp{width:34px;height:34px;border:4px solid #8e8e9344;border-top-color:#007aff;border-radius:50%;animation:r .8s linear infinite;margin-bottom:14px}
+@keyframes r{to{transform:rotate(360deg)}}</style></head><body><div class="sp"></div>Načítám zastávky a polohu…</body></html>`;
+
 async function showRoute(preset) {
+  // okno ukáže hned (s načítáním), data se doplní, až budou – dřív tu byla chvíli černá obrazovka
+  const wv = new WebView();
+  await wv.loadHTML(ROUTE_LOADING);
+  let open = true;
+  const closed = wv.present(true).then(() => { open = false; return null; });
+
   const state = loadRouteState();
   const stops = {};
-  try { stops.praha = (await loadStops()).map(s => [s.n, s.m, s.t[0] || "bus", s.lat, s.lon]); } catch (e) { stops.praha = []; }
-  try { stops.wroclaw = (await loadWroStops()).map(s => [s.n, s.m, s.t[0] || "bus", s.lat, s.lon]); } catch (e) { stops.wroclaw = []; }
-  const loc = await getLocation();
+  const pack = list => list.map(s => [s.n, s.m, s.t[0] || "bus", s.lat, s.lon]);
+  const [praha, wroclaw, loc] = await Promise.all([
+    loadStops().then(pack).catch(() => []),
+    loadWroStops().then(pack).catch(() => []),
+    getLocation()
+  ]);
+  stops.praha = praha; stops.wroclaw = wroclaw;
+  if (!open) return;
   if (loc) { state.lastLoc = [loc.latitude, loc.longitude]; saveRouteState(state); }
   const cur = currentStop();
   const city = CITIES[cur.city] || CITIES.praha;
@@ -542,12 +560,10 @@ async function showRoute(preset) {
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style>${ROUTE_CSS}</style></head><body><div id="app"></div>
-<${"script"}>(${routePage.toString()})(${data});</${"script"}></body></html>`;
+<${"script"}>window.onerror=function(m,u,l){document.body.innerHTML='<div style="padding:24px;color:#e53935;font:16px -apple-system">⚠️ Chyba: '+m+' (ř. '+l+')<br><br>Pošli prosím screenshot.</div>';};
+(${routePage.toString()})(${data});</${"script"}></body></html>`;
 
-  const wv = new WebView();
   await wv.loadHTML(html);
-  let open = true;
-  const closed = wv.present(true).then(() => { open = false; return null; });
   while (open) {
     const msg = await Promise.race([wv.evaluateJavaScript("window.__setWaiter(completion)", true), closed]);
     if (!msg || !open) break;
