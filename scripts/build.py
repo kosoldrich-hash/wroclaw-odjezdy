@@ -70,6 +70,12 @@ def read_csv(zf, name):
         return list(csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig", newline="")))
 
 
+def nice(s):
+    """„PL. GRUNWALDZKI“ → „Pl. Grunwaldzki“ (jen u názvů psaných celé velkými)."""
+    s = s.strip()
+    return s.title() if s and s == s.upper() and any(c.isalpha() for c in s) else s
+
+
 def slug(s):
     s = unicodedata.normalize("NFD", s.replace("ł", "l").replace("Ł", "L"))
     s = "".join(c for c in s if not unicodedata.combining(c)).lower()
@@ -145,8 +151,8 @@ class Builder:
             if not s:
                 return sid
             if s.get("parent_station") and s["parent_station"] in stops:
-                return stops[s["parent_station"]]["stop_name"].strip()
-            return s["stop_name"].strip()
+                return nice(stops[s["parent_station"]]["stop_name"])
+            return nice(s["stop_name"])
 
         stop_key = {}
         for sid, s in stops.items():
@@ -191,7 +197,7 @@ class Builder:
             out_tid = tag + ":" + tid
             ri = ridx(trip["route_id"])
             rname, rtype, _ = self.route_list[ri]
-            headsign = (trip.get("trip_headsign") or "").strip() or stop_name(rows[-1][1])
+            headsign = nice(trip.get("trip_headsign") or "") or stop_name(rows[-1][1])
             for i, (_, sid, m, pickup) in enumerate(rows):
                 key = stop_key.get(sid)
                 if key not in self.groups:
