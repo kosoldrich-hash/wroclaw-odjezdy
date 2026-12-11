@@ -1,4 +1,4 @@
-// PID odjezdy – widget pro Scriptable (iOS)  v7
+// PID odjezdy – widget pro Scriptable (iOS)  v8
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -35,8 +35,8 @@ const CITIES = {
 
 const family = config.widgetFamily || "large";
 const param = (args.widgetParameter || "").split(";").map(s => s.trim());
-const defaultCount = { small: 4, medium: 5, large: 11, extraLarge: 11 }[family] || 10;
-const count = parseInt(param[1]) || defaultCount;
+const defaultCount = { small: 3, medium: 3, large: 9, extraLarge: 9 }[family] || 9;   // widget nescrolluje → počet podle velikosti
+let count = parseInt(param[1]) || defaultCount;
 const lineFilter = param[2] ? param[2].split(",").map(s => s.trim().toUpperCase()) : null;
 
 // ---------- Uložená zastávka ----------
@@ -222,7 +222,7 @@ async function fetchDeparturesWroclaw(stop) {
 async function fetchDepartures(stop) {
   let deps = stop.city === "wroclaw" ? await fetchDeparturesWroclaw(stop) : await fetchDeparturesPraha(stop);
   if (lineFilter) deps = deps.filter(d => lineFilter.includes(String(d.route.short_name).toUpperCase()));
-  return deps.slice(0, count);
+  return deps.slice(0, count + 1); // +1 = pozná, že jsou další odjezdy
 }
 
 const depTime = d => new Date(d.departure_timestamp.predicted || d.departure_timestamp.scheduled);
@@ -915,10 +915,10 @@ async function buildRouteWidget(r) {
   const ic = sym(r.slot === "work" ? "briefcase.fill" : r.slot === "home" ? "house.fill" : "mappin.circle.fill");
   if (ic) { const i = header.addImage(ic.image); i.imageSize = new Size(13, 13); i.tintColor = new Color("#007AFF"); header.addSpacer(5); }
   const t = header.addText((small ? "" : "Cesta: ") + r.label);
-  t.font = Font.boldSystemFont(small ? 12 : 14); t.textColor = textColor; t.lineLimit = 1;
+  t.font = Font.boldSystemFont(small ? 14 : 17); t.textColor = textColor; t.lineLimit = 1;
   header.addSpacer();
   const upd = header.addText(hhmm(new Date()));
-  upd.font = Font.systemFont(10); upd.textColor = Color.gray();
+  upd.font = Font.systemFont(12); upd.textColor = Color.gray();
   w.addSpacer(7);
 
   if (r.error || !r.its.length) {
@@ -928,7 +928,7 @@ async function buildRouteWidget(r) {
     return w;
   }
 
-  const max = { small: 2, medium: 3, large: 6, extraLarge: 6 }[family] || 3;
+  const max = { small: 2, medium: 2, large: 5, extraLarge: 5 }[family] || 3;
   for (const it of r.its.slice(0, max)) {
     const ride = firstRide(it);
     const dep = ride ? new Date(ride.from.time) : new Date(it.start);
@@ -936,25 +936,25 @@ async function buildRouteWidget(r) {
     const row = w.addStack();
     row.centerAlignContent();
     const tt = row.addText(hhmm(dep));
-    tt.font = Font.boldMonospacedSystemFont(13);
+    tt.font = Font.boldMonospacedSystemFont(small ? 15 : 17);
     tt.textColor = late > 0 ? Color.red() : textColor;
     row.addSpacer(6);
     const rides = it.legs.filter(l => !l.walk);
-    for (const l of rides.slice(0, small ? 2 : 3)) { addBadge(row, { short_name: l.line, type: l.type, color: l.color }, true); row.addSpacer(3); }
+    for (const l of rides.slice(0, small ? 2 : 3)) { addBadge(row, { short_name: l.line, type: l.type, color: l.color }, small); row.addSpacer(3); }
     if (!rides.length) { const wk = row.addText("🚶 pěšky"); wk.font = Font.systemFont(12); wk.textColor = textColor; }
     row.addSpacer();
     const arr = row.addText("→" + hhmm(new Date(it.end)));
-    arr.font = Font.boldMonospacedSystemFont(12);
+    arr.font = Font.boldMonospacedSystemFont(small ? 14 : 16);
     arr.textColor = textColor;
     if (!small && ride) {
       const sub = w.addStack();
       sub.centerAlignContent();
       const walk0 = it.legs[0].walk ? Math.round(it.legs[0].dur / 60) : 0;
       const s1 = sub.addText((walk0 ? "🚶" + walk0 + " min · " : "") + ride.from.name + (late > 0 ? " · +" + late + " min" : "") + " · ");
-      s1.font = Font.systemFont(10); s1.textColor = Color.gray(); s1.lineLimit = 1;
+      s1.font = Font.systemFont(12); s1.textColor = Color.gray(); s1.lineLimit = 1;
       const cd = sub.addDate(dep);
       cd.applyRelativeStyle();
-      cd.font = Font.systemFont(10); cd.textColor = Color.gray();
+      cd.font = Font.systemFont(12); cd.textColor = Color.gray();
     }
     w.addSpacer(small ? 4 : 6);
   }
@@ -971,16 +971,16 @@ function addBadge(parent, route, small) {
   b.cornerRadius = 7;
   b.setPadding(2, 5, 2, 6);
   b.centerAlignContent();
-  b.size = new Size(small ? 44 : 52, 19);
+  b.size = new Size(small ? 48 : 62, small ? 21 : 23);
   const sym = typeIcon(route.type);
   if (sym) {
     const img = b.addImage(sym.image);
-    img.imageSize = new Size(11, 11);
+    img.imageSize = new Size(small ? 12 : 14, small ? 12 : 14);
     img.tintColor = fg;
     b.addSpacer(3);
   }
   const t = b.addText(String(route.short_name));
-  t.font = Font.heavySystemFont(12);
+  t.font = Font.heavySystemFont(small ? 13 : 15);
   t.textColor = fg;
   t.minimumScaleFactor = 0.6;
   t.lineLimit = 1;
@@ -1012,7 +1012,7 @@ async function buildWidget(stop, deps, error) {
     if (pin) { const pi = header.addImage(pin.image); pi.imageSize = new Size(14, 14); pi.tintColor = new Color("#E53935"); header.addSpacer(5); }
   }
   const title = header.addText(stop.name);
-  title.font = Font.boldSystemFont(family === "small" ? 12 : 14);
+  title.font = Font.boldSystemFont(family === "small" ? 14 : 17);
   title.textColor = textColor;
   title.lineLimit = 1;
   header.addSpacer(4);
@@ -1020,7 +1020,7 @@ async function buildWidget(stop, deps, error) {
   if (pen && family !== "small") { const pe = header.addImage(pen.image); pe.imageSize = new Size(11, 11); pe.tintColor = Color.gray(); }
   header.addSpacer();
   const upd = header.addText((stop.city === "wroclaw" && family !== "small" ? "dle JŘ · " : "") + hhmm(new Date()));
-  upd.font = Font.systemFont(10);
+  upd.font = Font.systemFont(12);
   upd.textColor = Color.gray();
   const compass = sym("plus.circle.fill");
   if (compass && family !== "small") {               // ➕ = přidat cíl → trasa z této zastávky
@@ -1028,7 +1028,7 @@ async function buildWidget(stop, deps, error) {
     const rb = top.addStack();
     rb.url = base + "?action=route&from=stop";
     const ri = rb.addImage(compass.image);
-    ri.imageSize = new Size(22, 22);
+    ri.imageSize = new Size(26, 26);
     ri.tintColor = new Color("#007AFF");
   }
   w.addSpacer(7);
@@ -1041,7 +1041,8 @@ async function buildWidget(stop, deps, error) {
     return w;
   }
 
-  for (const d of deps) {
+  const more = deps.length > count;
+  for (const d of deps.slice(0, count)) {
     const row = w.addStack();
     row.centerAlignContent();
     row.url = base + "?action=trip&d=" + encodeURIComponent(JSON.stringify(tripInfo(d)));
@@ -1049,7 +1050,7 @@ async function buildWidget(stop, deps, error) {
     row.addSpacer(7);
 
     const head = row.addText(d.trip.headsign || "");
-    head.font = Font.mediumSystemFont(12);
+    head.font = Font.mediumSystemFont(family === "small" ? 13 : 16);
     head.textColor = textColor;
     head.lineLimit = 1;
     row.addSpacer();
@@ -1057,22 +1058,29 @@ async function buildWidget(stop, deps, error) {
     const delay = delayMinutes(d);
     if (delay !== null && delay > 0 && family !== "small") {
       const dl = row.addText("+" + delay + " ");
-      dl.font = Font.boldSystemFont(11);
+      dl.font = Font.boldSystemFont(14);
       dl.textColor = delay >= 3 ? Color.red() : Color.orange();
     }
     const when = depTime(d);
     const timeText = row.addDate(when);
     timeText.applyTimerStyle();
-    timeText.font = Font.boldMonospacedSystemFont(12);
+    timeText.font = Font.boldMonospacedSystemFont(family === "small" ? 14 : 16);
     timeText.textColor = delay !== null && delay > 0 ? Color.red() : textColor;
     timeText.rightAlignText();
     if (family !== "small") {
       row.addSpacer(4);
       const abs = row.addText(hhmm(when));
-      abs.font = Font.systemFont(10);
+      abs.font = Font.systemFont(13);
       abs.textColor = Color.gray();
     }
-    w.addSpacer(family === "small" ? 3 : 5);
+    w.addSpacer(family === "small" ? 4 : 5);
+  }
+  if (more && family !== "small") {                // widget neumí scrollovat → zbytek v aplikaci
+    w.addSpacer(1);
+    const m = w.addText("další odjezdy v aplikaci ›");
+    m.font = Font.mediumSystemFont(12);
+    m.textColor = new Color("#007AFF");
+    m.rightAlignText();
   }
   w.addSpacer();
   return w;
@@ -1369,6 +1377,7 @@ if (config.runsInWidget && ROUTE_PARAM) {
   const { deps, error } = await load(stop);
   Script.setWidget(await buildWidget(stop, deps, error));
 } else {
+  count = 30;                                       // v aplikaci se dá scrollovat → víc odjezdů
   const q = args.queryParameters || {};
   let next = null;
   if (q.action === "pick") next = { action: "pick" };
