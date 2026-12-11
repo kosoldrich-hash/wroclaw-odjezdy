@@ -70,11 +70,21 @@ def download_gtfs():
             print("  x", u, "ZIP bez GTFS")
             continue
         text = data.decode("utf-8", "ignore").replace("\\/", "/")
-        for m in list(re.finditer(r"\.zip", text))[:3]:
-            print("    ctx:", text[max(0, m.start() - 160):m.end() + 10].replace("\n", " "))
-        links = re.findall(r"""[^"'\s<>()]+?\.zip""", text)
-        links = [urllib.parse.urljoin(u, l) for l in links if "gtfs" in l.lower() or "rozklad" in l.lower()]
-        print("  .", u, "->", len(links), "odkazu na ZIP")
+        links = []
+        # tabulka souborů na portálu: řádek <tr> s názvem GTFS souboru a odkazem „Pobierz“
+        rows = []
+        for row in re.split(r"<tr[\s>]", text):
+            m = re.search(r"GTFS_(\d{2})(\d{2})(\d{4})", row)
+            if m and ".zip" in row:
+                hrefs = re.findall(r'href="([^"]+)"', row)
+                rows.append((m.group(3) + m.group(2) + m.group(1), hrefs))
+        for _, hrefs in sorted(rows, reverse=True):
+            links += [urllib.parse.urljoin(u, h.replace("&amp;", "&")) for h in hrefs]
+        # jinak přímé odkazy na .zip
+        for l in re.findall(r"""[^"'\s<>()]+?\.zip""", text):
+            if "gtfs" in l.lower() or "rozklad" in l.lower():
+                links.append(urllib.parse.urljoin(u, l))
+        print("  .", u, "->", len(links), "odkazu", links[:3])
         queue = links + queue
     raise SystemExit("Nepodařilo se stáhnout GTFS")
 
@@ -190,6 +200,8 @@ def main():
     if cd:
         print("calendar_dates:", min(c["date"] for c in cd), "-", max(c["date"] for c in cd))
     print("aktivní služby:", {d.isoformat(): len(active[d]) for d in dates})
+    if not active[today]:
+        raise SystemExit("Jízdní řád neplatí pro dnešek – nic nezveřejňuji (zůstanou předchozí data)")
 
     route_list, route_idx = [], {}
 
