@@ -582,6 +582,10 @@ input{width:100%;box-sizing:border-box;font-size:17px;padding:11px 14px;border-r
 .nm{font-weight:600}.sb{font-size:13px;color:var(--sub);margin-top:2px}
 .dist{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
 .back{color:var(--acc);font-weight:600;margin-bottom:8px}
+.ctx{display:flex;align-items:center;gap:10px;background:var(--field);border-radius:12px;padding:10px 12px;margin-bottom:2px}
+.ctx .lb{color:var(--sub);font-size:13px;width:46px;flex:none}
+.ctx .v{font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ctx .chg{color:var(--acc);font-size:14px}
 .it{padding:12px 14px;border-bottom:1px solid var(--line)}
 .r1{display:flex;align-items:baseline;gap:8px;font-size:18px;font-variant-numeric:tabular-nums}
 .r1 .dur{margin-left:auto;font-size:15px;color:var(--sub)}
@@ -702,7 +706,10 @@ function routePage(D) {
   // --- hledání místa ---
   function renderEdit() {
     const title = editing === "from" ? "Odkud" : editing === "to" ? "Kam" : "Nastavit " + SLOT[editing];
-    app.innerHTML = '<div class="top"><div class="back" onclick="R.cancel()">‹ Zpět</div><h1>' + title + '</h1><input id="q" placeholder="Zastávka, adresa nebo místo…" autocomplete="off" autocorrect="off"></div><div id="list"></div>';
+    const other = editing === "from" ? to : from;
+    const ctx = other && editing !== "home" && editing !== "work"
+      ? '<div class="ctx" onclick="R.edit(\'' + (editing === "from" ? "to" : "from") + '\')"><span class="lb">' + (editing === "from" ? "Kam" : "Odkud") + '</span><span class="v">' + (other.my ? "📍 " : "🚏 ") + esc(other.name) + '</span><span class="chg">změnit</span></div>' : "";
+    app.innerHTML = '<div class="top"><div class="back" onclick="R.cancel()">‹ Zpět</div><h1>' + title + '</h1>' + ctx + '<input id="q" placeholder="Zastávka, adresa nebo místo…" autocomplete="off" autocorrect="off"></div><div id="list"></div>';
     const q = document.getElementById("q");
     q.addEventListener("input", onInput);
     setTimeout(() => q.focus(), 200);
@@ -722,7 +729,7 @@ function routePage(D) {
     let h = "";
     const add = (ic, p, sub, d) => { LIST.push(p); return placeRow("p", LIST.length - 1, ic, p.name, sub, d); };
     if (!q) {
-      if (MY && editing !== "home" && editing !== "work") h += add("📍", MY, "aktuální poloha");
+      if (MY && editing !== "home" && editing !== "work" && !((editing === "to" ? from : to) || {}).my) h += add("📍", MY, "aktuální poloha");
       for (const k of Object.keys(SLOT)) if (ST.fav[k] && editing !== k) h += add(SLOT[k].split(" ")[0], ST.fav[k], SLOT[k].split(" ")[1]);
       if (ST.recent.length) { h += '<div class="sec">Naposledy</div>'; for (const p of ST.recent) h += add("🕘", p); }
       if (D.loc) {
