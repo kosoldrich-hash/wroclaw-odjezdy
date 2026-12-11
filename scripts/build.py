@@ -23,12 +23,13 @@ import zipfile
 from collections import defaultdict
 from zoneinfo import ZoneInfo
 
-GTFS_URLS = [
+# zdroje v pořadí: přímý ZIP, nebo stránka/API, ve které se hledají odkazy na .zip
+GTFS_SOURCES = [
     os.environ.get("GTFS_URL", ""),
+    "https://api.open-data.cui.wroclaw.pl/od2/6/",
+    "https://open-data.cui.wroclaw.pl/hdb/ft/6/",
     "https://www.wroclaw.pl/open-data/87b09b32-f076-4475-8ec9-6020ed1f9ac0/OtwartyWroclaw_rozklad_jazdy_GTFS.zip",
-]
-DATASET_PAGES = [
-    "https://www.wroclaw.pl/open-data/dataset/rozkladjazdytransportupublicznegoplik_data",
+    "https://files.mobilitydatabase.org/mdb-980/latest.zip",
 ]
 TZ = ZoneInfo("Europe/Warsaw")
 DAYS_BACK, DAYS_AHEAD = 1, 4
@@ -47,23 +48,32 @@ def download_gtfs():
     local = os.environ.get("GTFS_FILE")
     if local:
         return open(local, "rb").read()
-    urls = [u for u in GTFS_URLS if u]
-    for page in DATASET_PAGES:
-        try:
-            html = fetch(page, 60).decode("utf-8", "ignore")
-            for m in re.findall(r'href="([^"]+\.zip)"', html):
-                if "gtfs" in m.lower() or "GTFS" in m:
-                    urls.append(urllib.parse.urljoin(page, m))
-        except Exception as e:  # noqa: BLE001
-            print("dataset page failed:", page, e)
-    for u in urls:
+    queue, seen = [u for u in GTFS_SOURCES if u], set()
+    while queue:
+        u = queue.pop(0)
+        if u in seen or len(seen) > 25:
+            continue
+        seen.add(u)
         try:
             data = fetch(u)
-            zipfile.ZipFile(io.BytesIO(data)).namelist()
-            print("GTFS z", u, len(data), "B")
-            return data
         except Exception as e:  # noqa: BLE001
-            print("GTFS download failed:", u, e)
+            print("  x", u, e)
+            continue
+        if data[:2] == b"PK":
+            try:
+                names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+                if any(n.endswith("stop_times.txt") for n in names):
+                    print("GTFS z", u, len(data), "B")
+                    return data
+            except zipfile.BadZipFile:
+                pass
+            print("  x", u, "ZIP bez GTFS")
+            continue
+        text = data.decode("utf-8", "ignore").replace("\\/", "/")
+        links = re.findall(r"""[^"'\s<>()]+?\.zip""", text)
+        links = [urllib.parse.urljoin(u, l) for l in links if "gtfs" in l.lower() or "rozklad" in l.lower()]
+        print("  .", u, "->", len(links), "odkazu na ZIP")
+        queue = links + queue
     raise SystemExit("Nepodařilo se stáhnout GTFS")
 
 
