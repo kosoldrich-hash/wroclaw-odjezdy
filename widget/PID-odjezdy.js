@@ -1,7 +1,7 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
 // icon-color: blue; icon-glyph: train;
-// PID odjezdy – widget pro Scriptable (iOS)  v9
+// PID odjezdy – widget pro Scriptable (iOS)  v10
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -19,7 +19,9 @@ const API_KEY = "SEM_VLOZ_KLIC";
 const DEFAULT_STOP = "Anděl";
 const MINUTES_AHEAD = 60;
 const WROCLAW_DATA = "https://kosoldrich-hash.github.io/wroclaw-odjezdy"; // adresa GitHub Pages s daty pro Wrocław
-const UPDATE_URL = "https://raw.githubusercontent.com/kosoldrich-hash/wroclaw-odjezdy/claude/project-thread-tli33q/widget/PID-odjezdy.js"; // odkud se stahuje aktualizace
+const UPDATE_REPO = "kosoldrich-hash/wroclaw-odjezdy";      // odkud se stahuje aktualizace (GitHub)
+const UPDATE_BRANCH = "claude/project-thread-tli33q";
+const UPDATE_FILE = "widget/PID-odjezdy.js";
 // =====================
 
 const fm = FileManager.local();
@@ -1280,7 +1282,15 @@ ${error ? `<div class="err">⚠️ ${esc(error)}</div>` : ""}
 async function updateScript() {
   const a = new Alert();
   try {
-    const req = new Request(UPDATE_URL + "?t=" + Date.now());
+    // nejdřív zjistí poslední commit → stáhne přesně ten (obejde 5min cache GitHubu)
+    let ref = UPDATE_BRANCH;
+    try {
+      const sr = new Request("https://api.github.com/repos/" + UPDATE_REPO + "/commits/" + UPDATE_BRANCH);
+      sr.headers = { "Accept": "application/vnd.github.sha" };
+      const sha = (await sr.loadString()).trim();
+      if (sr.response.statusCode === 200 && /^[0-9a-f]{40}$/.test(sha)) ref = sha;
+    } catch (e) {}
+    const req = new Request("https://raw.githubusercontent.com/" + UPDATE_REPO + "/" + ref + "/" + UPDATE_FILE + "?t=" + Date.now());
     req.timeoutInterval = 30;
     let code = await req.loadString();
     if (req.response.statusCode !== 200 || !code.includes("PID odjezdy")) throw new Error("stažení selhalo (" + req.response.statusCode + ")");
