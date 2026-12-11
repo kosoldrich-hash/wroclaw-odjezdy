@@ -1,12 +1,15 @@
-// PID odjezdy – widget pro Scriptable (iOS)  v6
+// PID odjezdy – widget pro Scriptable (iOS)  v7
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
+//       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
 //
 // • Klepnutí na název zastávky ve widgetu → vyhledávání zastávky s našeptávačem (nahoře výběr Praha/Wrocław)
 // • Klepnutí jinam → tabulka odjezdů (a tlačítko „Změnit zastávku“)
+// • 🧭 ve widgetu / „Trasa“ v tabulce → hledání spojení z A do B (oblíbené cíle Domů a Práce)
 // • Parametr widgetu (nepovinný):  Název;počet;linky   např.  Anděl;6;9,12,20
 //   – Wrocław: před název dej „W:“, např.  W:Rynek;6
 //   – prázdný název (např. „;6“) = použije zastávku vybranou ve vyhledávání
+//   – widget „Cesta domů“: parametr  T:Domů  nebo  T:Práce  (nejbližší spojení z místa, kde jsi)
 
 // ===== NASTAVENÍ =====
 const API_KEY = "SEM_VLOZ_KLIC";
@@ -47,8 +50,10 @@ function slug(s) {
     .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "x";
 }
 
+const ROUTE_PARAM = (param[0] || "").match(/^t(rasa)?\s*:\s*(.*)$/i);
+
 function currentStop() {
-  if (param[0]) {
+  if (param[0] && !ROUTE_PARAM) {
     const m = param[0].match(/^w(roclaw|rocław)?\s*:\s*(.+)$/i);
     if (m) return { city: "wroclaw", name: m[2], key: slug(m[2]) };
     return { city: "praha", name: param[0] };
@@ -425,6 +430,523 @@ setTimeout(()=>document.getElementById("q").focus(),300);
 </${"script"}></body></html>`;
 }
 
+// ---------- HLEDÁNÍ TRASY (Transitous / MOTIS) ----------
+const ROUTE_FILE = fm.joinPath(DIR, "pid-trasy.json");
+const TRANSITOUS = "https://api.transitous.org/api/v6/plan";
+
+function loadRouteState() {
+  try { if (fm.fileExists(ROUTE_FILE)) { const s = JSON.parse(fm.readString(ROUTE_FILE)); s.fav = s.fav || {}; s.recent = s.recent || []; return s; } } catch (e) {}
+  return { fav: {}, recent: [] };
+}
+function saveRouteState(s) { fm.writeString(ROUTE_FILE, JSON.stringify(s)); }
+
+// GTFS route_type (i rozšířené typy) / MOTIS mode → základní typ, se kterým pracují ikony a barvy
+function legType(l) {
+  let t = l.routeType;
+  if (t != null && t >= 100) {
+    if (t === 800) t = 11;
+    else if (t < 200) t = 2; else if (t < 300) t = 3; else if (t >= 400 && t < 500) t = 1;
+    else if (t >= 700 && t < 800) t = 3; else if (t >= 900 && t < 1000) t = 0;
+    else if (t >= 1000 && t < 1300) t = 4; else if (t >= 1300 && t < 1500) t = 7; else t = 3;
+  }
+  if (t != null && TYPE_NAMES[t]) return t;
+  const m = l.mode || "";
+  if (m === "SUBWAY" || m === "METRO") return 1;
+  if (m === "TRAM") return 0;
+  if (m === "FERRY") return 4;
+  if (m === "FUNICULAR" || m === "AERIAL_LIFT" || m === "CABLE_CAR" || m === "AREAL_LIFT") return 7;
+  if (/RAIL|SUBURBAN|LONG_DISTANCE/.test(m)) return 2;
+  return 3;
+}
+
+function routeKey(lat, lon) { return lat.toFixed(6) + "," + lon.toFixed(6); }
+
+async function planRoute(from, to, opts) {
+  opts = opts || {};
+  let url = TRANSITOUS + "?fromPlace=" + routeKey(from.lat, from.lon) + "&toPlace=" + routeKey(to.lat, to.lon)
+    + "&detailedLegs=false&detailedTransfers=false&numItineraries=" + (opts.n || 5) + "&language=cs";
+  if (opts.time) url += "&time=" + encodeURIComponent(opts.time);
+  if (opts.arriveBy) url += "&arriveBy=true";
+  if (opts.cursor) url += "&pageCursor=" + encodeURIComponent(opts.cursor);
+  const req = new Request(url);
+  req.headers = { "User-Agent": "PID-odjezdy-Scriptable/7 (+" + (WROCLAW_DATA || "scriptable.app") + ")", "Accept": "application/json" };
+  req.timeoutInterval = 25;
+  const txt = await req.loadString();
+  const st = req.response.statusCode;
+  let js = null;
+  try { js = JSON.parse(txt); } catch (e) {}
+  if (st === 429) throw new Error("Příliš mnoho hledání, zkus to za chvíli");
+  if (st >= 400 || !js) throw new Error("Hledání spojení: chyba " + st + (js && js.error ? " – " + js.error : ""));
+
+  const ms = s => s ? new Date(s).getTime() : null;
+  const place = p => ({ name: p.name, time: ms(p.departure || p.arrival), sched: ms(p.scheduledDeparture || p.scheduledArrival), track: p.track || null, lat: p.lat, lon: p.lon });
+  const its = (js.itineraries || []).map(it => ({
+    dur: it.duration, start: ms(it.startTime), end: ms(it.endTime), transfers: it.transfers,
+    legs: (it.legs || []).map(l => {
+      if (!l.routeShortName && !l.tripId && ["WALK", "BIKE", "CAR", "RENTAL"].includes(l.mode))
+        return { walk: true, dur: l.duration, dist: Math.round(l.distance || 0), from: l.from.name, to: l.to.name };
+      const type = legType(l);
+      const name = l.routeShortName || l.displayName || l.tripShortName || "?";
+      const praha = inCity({ latitude: l.from.lat, longitude: l.from.lon }, "praha");
+      const color = lineColor({ short_name: name, type, color: !praha && l.routeColor ? "#" + l.routeColor : null });
+      const from = place(l.from), to = place(l.to);
+      from.time = ms(l.startTime); from.sched = ms(l.scheduledStartTime);
+      to.time = ms(l.endTime); to.sched = ms(l.scheduledEndTime);
+      return {
+        line: String(name), type, color, text: isLight(color) ? "#000" : "#fff", head: l.headsign || (l.tripTo && l.tripTo.name) || "",
+        from, to, rt: !!l.realTime, cancelled: !!l.cancelled,
+        stops: (l.intermediateStops || []).map(p => ({ name: p.name, time: ms(p.arrival || p.departure) }))
+      };
+    })
+  }));
+  return { its, next: js.nextPageCursor || null };
+}
+
+const firstRide = it => it.legs.find(l => !l.walk);
+
+async function routeMessage(m, state) {
+  const d = m.data || {};
+  if (m.type === "plan") return await planRoute(d.from, d.to, d);
+  if (m.type === "store") { Object.assign(state, d); saveRouteState(state); return { ok: true }; }
+  if (m.type === "open") { Safari.open(d.url); return { ok: true }; }
+  throw new Error("Neznámý požadavek");
+}
+
+async function showRoute(preset) {
+  const state = loadRouteState();
+  const stops = {};
+  try { stops.praha = (await loadStops()).map(s => [s.n, s.m, s.t[0] || "bus", s.lat, s.lon]); } catch (e) { stops.praha = []; }
+  try { stops.wroclaw = (await loadWroStops()).map(s => [s.n, s.m, s.t[0] || "bus", s.lat, s.lon]); } catch (e) { stops.wroclaw = []; }
+  const loc = await getLocation();
+  if (loc) { state.lastLoc = [loc.latitude, loc.longitude]; saveRouteState(state); }
+  const city = CITIES[currentStop().city] || CITIES.praha;
+  const D = {
+    stops, loc: loc ? [loc.latitude, loc.longitude] : null, state, preset: preset || {},
+    center: loc ? [loc.latitude, loc.longitude] : [city.lat, city.lon], now: Date.now()
+  };
+  const data = JSON.stringify(D).replace(/</g, "\\u003c");
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>${ROUTE_CSS}</style></head><body><div id="app"></div>
+<${"script"}>(${routePage.toString()})(${data});</${"script"}></body></html>`;
+
+  const wv = new WebView();
+  await wv.loadHTML(html);
+  let open = true;
+  const closed = wv.present(true).then(() => { open = false; return null; });
+  while (open) {
+    const msg = await Promise.race([wv.evaluateJavaScript("window.__setWaiter(completion)", true), closed]);
+    if (!msg || !open) break;
+    let m;
+    try { m = JSON.parse(msg); } catch (e) { continue; }
+    let out;
+    try { out = { id: m.id, data: await routeMessage(m, state) }; } catch (e) { out = { id: m.id, error: e.message }; }
+    if (!open) break;
+    try { await wv.evaluateJavaScript("window.__resp(" + JSON.stringify(JSON.stringify(out)) + ")", false); } catch (e) { break; }
+  }
+}
+
+const ROUTE_CSS = `
+:root{color-scheme:light dark;--bg:#fff;--fg:#111;--sub:#8e8e93;--line:#e5e5ea;--field:#f2f2f7;--acc:#007aff;--red:#e53935}
+@media(prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--line:#2c2c2e;--field:#1c1c1e;--acc:#0a84ff}}
+body{margin:0;font:16px -apple-system,system-ui;background:var(--bg);color:var(--fg);-webkit-user-select:none}
+.top{position:sticky;top:0;background:var(--bg);padding:14px 14px 10px;border-bottom:1px solid var(--line);z-index:3}
+h1{font-size:22px;margin:0 0 10px}
+.card{background:var(--field);border-radius:14px;display:flex;align-items:center}
+.fields{flex:1}
+.fld{display:flex;align-items:center;padding:11px 12px;gap:10px}
+.fld+.fld{border-top:1px solid var(--line)}
+.fld .lb{color:var(--sub);font-size:13px;width:46px;flex:none}
+.fld .v{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fld .v.ph{color:var(--sub);font-weight:400}
+.swap{font-size:22px;padding:0 14px;color:var(--acc)}
+.seg{display:flex;background:var(--field);border-radius:10px;margin-top:10px;padding:2px}
+.seg div{flex:1;text-align:center;padding:7px 0;border-radius:8px;font-size:14px;font-weight:600;color:var(--sub)}
+.seg .on{background:var(--bg);color:var(--fg);box-shadow:0 1px 3px rgba(0,0,0,.15)}
+input{width:100%;box-sizing:border-box;font-size:17px;padding:11px 14px;border-radius:12px;border:none;background:var(--field);color:var(--fg);outline:none;margin-top:8px}
+.btn{display:block;background:var(--acc);color:#fff;text-align:center;font-weight:700;padding:12px;border-radius:12px;margin-top:10px}
+.btn.off{opacity:.4}
+.chips{display:flex;gap:8px;padding:10px 14px 0;flex-wrap:wrap}
+.chip{background:var(--field);border-radius:16px;padding:7px 12px;font-size:14px;font-weight:600}
+.sec{font-size:13px;color:var(--sub);text-transform:uppercase;margin:16px 14px 4px}
+.item{padding:11px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}
+.item:active,.it:active{background:var(--field)}
+.ic{font-size:20px;width:30px;flex:none;text-align:center}
+.nm{font-weight:600}.sb{font-size:13px;color:var(--sub);margin-top:2px}
+.dist{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
+.back{color:var(--acc);font-weight:600;margin-bottom:8px}
+.it{padding:12px 14px;border-bottom:1px solid var(--line)}
+.r1{display:flex;align-items:baseline;gap:8px;font-size:18px;font-variant-numeric:tabular-nums}
+.r1 .dur{margin-left:auto;font-size:15px;color:var(--sub)}
+.r2{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:7px 0 5px;font-size:13px;color:var(--sub)}
+.r3{font-size:13px;color:var(--sub)}
+.late{color:var(--red)!important;font-weight:700}
+.bd{display:inline-flex;align-items:center;gap:3px;border-radius:7px;padding:2px 7px;font-weight:800;font-size:14px}
+.more{text-align:center;color:var(--acc);font-weight:600;padding:16px}
+.msg{padding:24px 16px;text-align:center;color:var(--sub)}
+.err{padding:16px;color:var(--red)}
+.leg{padding:4px 16px}
+.walk{color:var(--sub);font-size:14px;padding:8px 16px 8px 74px}
+.st{display:flex;align-items:center;min-height:40px}
+.tm{width:58px;font-variant-numeric:tabular-nums;font-size:15px;display:flex;flex-direction:column}
+.tm s{font-size:11px;color:var(--sub)}
+.ln{position:relative;width:26px;align-self:stretch;display:flex;align-items:center;justify-content:center}
+.ln:before{content:"";position:absolute;top:0;bottom:0;left:10px;width:6px;background:var(--c)}
+.st.first .ln:before{top:50%}.st.last .ln:before{bottom:50%}
+.ln:after{content:"";position:relative;width:14px;height:14px;border-radius:50%;background:var(--bg);border:3px solid var(--c);box-sizing:border-box}
+.st.mid .ln:after{width:8px;height:8px;border-width:2px}
+.st.mid{min-height:30px;font-size:14px;color:var(--sub)}
+.sn{padding-left:10px;flex:1}
+.sn .pf{display:block;font-size:12px;color:var(--sub)}
+.lh{padding:10px 0 4px 58px;display:flex;align-items:center;gap:8px;font-weight:600}
+.tog{padding:2px 0 6px 94px;font-size:13px;color:var(--acc)}
+.foot{padding:20px 16px 40px;font-size:12px;color:var(--sub);text-align:center}
+.foot a{color:var(--acc)}
+.acts{display:flex;gap:8px;padding:6px 14px;flex-wrap:wrap}
+.acts .chip{color:var(--acc)}
+`;
+
+// Celá stránka plánovače – běží uvnitř WebView (předává se jako text funkce)
+function routePage(D) {
+  const app = document.getElementById("app");
+  const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const norm = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/ł/g, "l").toLowerCase();
+  const EMO = { 0: "🚋", 1: "🚇", 2: "🚆", 3: "🚌", 4: "⛴️", 7: "🚡", 11: "🚎" };
+  const SEMO = { metro: "🚇", train: "🚆", tram: "🚋", trolleybus: "🚎", bus: "🚌", ferry: "⛴️", funicular: "🚡" };
+  const pad = n => (n < 10 ? "0" : "") + n;
+  const hm = t => { const d = new Date(t); return pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+  const mins = s => Math.max(1, Math.round(s / 60));
+  const fmtD = d => d < 1000 ? Math.round(d / 10) * 10 + " m" : (d / 1000).toFixed(1) + " km";
+  const dist = (a, b, c, d) => { const k = Math.cos(a * Math.PI / 180), x = (d - b) * k, y = c - a; return Math.sqrt(x * x + y * y) * 111320; };
+
+  // --- most do Scriptable ---
+  let seq = 0, queue = [], waiter = null;
+  const pending = {};
+  window.__setWaiter = fn => { waiter = fn; flush(); };
+  function flush() { if (waiter && queue.length) { const w = waiter; waiter = null; w(queue.shift()); } }
+  function send(type, data) {
+    return new Promise((res, rej) => { const id = ++seq; pending[id] = { res, rej }; queue.push(JSON.stringify({ id, type, data })); flush(); });
+  }
+  window.__resp = s => { const o = JSON.parse(s); const p = pending[o.id]; delete pending[o.id]; if (!p) return; o.error ? p.rej(new Error(o.error)) : p.res(o.data); };
+
+  // --- stav ---
+  const ST = D.state;
+  const MY = D.loc ? { name: "Moje poloha", lat: D.loc[0], lon: D.loc[1], my: true } : null;
+  const SLOT = { home: "🏠 Domů", work: "💼 Práce" };
+  const STOPS = [];
+  for (const c of Object.keys(D.stops)) for (const s of D.stops[c]) STOPS.push({ n: s[0], m: s[1], t: s[2], lat: s[3], lon: s[4], k: norm(s[0] + " " + s[1]) });
+  let from = MY, to = null, when = "now", whenVal = "";
+  let view = "form", editing = null, results = null, nextCur = null, error = null, loading = false, sel = null;
+  let addr = [], addrQ = "", timer = null;
+
+  if (D.preset.to && ST.fav[D.preset.to]) to = ST.fav[D.preset.to];
+
+  function store() { send("store", { fav: ST.fav, recent: ST.recent }).catch(() => {}); }
+
+  // --- formulář + výsledky ---
+  function badge(l) {
+    return '<span class="bd" style="background:' + l.color + ';color:' + l.text + '">' + (EMO[l.type] || "🚌") + " " + esc(l.line) + "</span>";
+  }
+  function delayOf(p) { return p && p.time && p.sched ? Math.round((p.time - p.sched) / 60000) : 0; }
+
+  function itRow(it, i) {
+    const ride = it.legs.find(l => !l.walk);
+    const chain = it.legs.map(l => l.walk ? (l.dur >= 60 ? "🚶" + mins(l.dur) : "") : badge(l)).filter(Boolean).join(" › ");
+    let info = [];
+    if (ride) {
+      const dl = delayOf(ride.from);
+      const inMin = Math.round((ride.from.time - Date.now()) / 60000);
+      info.push((inMin <= 0 ? "odjíždí teď" : "za " + inMin + " min") + " z " + esc(ride.from.name));
+      if (dl > 0) info.push('<span class="late">+' + dl + " min</span>");
+      if (it.legs.some(l => l.cancelled)) info.push('<span class="late">zrušeno</span>');
+    } else info.push("celá cesta pěšky");
+    info.push(it.transfers ? it.transfers + (it.transfers === 1 ? " přestup" : it.transfers < 5 ? " přestupy" : " přestupů") : "bez přestupu");
+    const late = ride && delayOf(ride.from) > 0;
+    return '<div class="it" onclick="R.detail(' + i + ')"><div class="r1"><b class="' + (late ? "late" : "") + '">' + hm(it.start) + " → " + hm(it.end)
+      + '</b><span class="dur">' + mins(it.dur) + ' min</span></div><div class="r2">' + chain + '</div><div class="r3">' + info.join(" · ") + "</div></div>";
+  }
+
+  function renderForm() {
+    const f = from ? esc(from.name) : '<span class="v ph">Vyber místo</span>';
+    let h = '<div class="top"><h1>🧭 Trasa</h1><div class="card"><div class="fields">'
+      + '<div class="fld" onclick="R.edit(\'from\')"><span class="lb">Odkud</span><span class="v' + (from ? "" : " ph") + '">' + (from ? (from.my ? "📍 " : "") + esc(from.name) : "Vyber místo") + "</span></div>"
+      + '<div class="fld" onclick="R.edit(\'to\')"><span class="lb">Kam</span><span class="v' + (to ? "" : " ph") + '">' + (to ? esc(to.name) : "Kam pojedeš?") + "</span></div>"
+      + '</div><div class="swap" onclick="R.swap()">⇅</div></div>'
+      + '<div class="seg">' + [["now", "Teď"], ["dep", "Odjezd"], ["arr", "Příjezd"]].map(([k, t]) => '<div class="' + (when === k ? "on" : "") + '" onclick="R.when(\'' + k + '\')">' + t + "</div>").join("") + "</div>"
+      + (when !== "now" ? '<input type="datetime-local" id="dt" value="' + whenVal + '" onchange="R.setDt(this.value)">' : "")
+      + '<div class="btn' + (from && to && !loading ? "" : " off") + '" onclick="R.search()">' + (loading ? "Hledám…" : "Hledat spojení") + "</div></div>";
+    const chips = Object.keys(SLOT).map(k => '<div class="chip" onclick="R.slot(\'' + k + '\')">' + SLOT[k] + (ST.fav[k] ? "" : " +") + "</div>").join("");
+    h += '<div class="chips">' + chips + "</div>";
+    if (error) h += '<div class="err">⚠️ ' + esc(error) + "</div>";
+    if (results) {
+      if (!results.length) h += '<div class="msg">Žádné spojení nenalezeno.</div>';
+      else h += '<div class="sec">Spojení</div>' + results.map(itRow).join("") + (nextCur ? '<div class="more" onclick="R.more()">' + (loading ? "Načítám…" : "Další spojení ↓") + "</div>" : "");
+    } else if (!loading && ST.recent.length) {
+      h += '<div class="sec">Naposledy</div>' + ST.recent.map((p, i) => '<div class="item" onclick="R.recent(' + i + ')"><div class="ic">🕘</div><div class="nm">' + esc(p.name) + "</div></div>").join("");
+    }
+    h += foot();
+    app.innerHTML = h;
+  }
+
+  function foot() {
+    return '<div class="foot">Spojení: <a onclick="R.open(\'https://transitous.org/sources/\')">Transitous a zdroje dat</a> · © <a onclick="R.open(\'https://www.openstreetmap.org/copyright\')">OpenStreetMap</a></div>';
+  }
+
+  // --- hledání místa ---
+  function renderEdit() {
+    const title = editing === "from" ? "Odkud" : editing === "to" ? "Kam" : "Nastavit " + SLOT[editing];
+    app.innerHTML = '<div class="top"><div class="back" onclick="R.cancel()">‹ Zpět</div><h1>' + title + '</h1><input id="q" placeholder="Zastávka, adresa nebo místo…" autocomplete="off" autocorrect="off"></div><div id="list"></div>';
+    const q = document.getElementById("q");
+    q.addEventListener("input", onInput);
+    setTimeout(() => q.focus(), 200);
+    renderList();
+  }
+
+  function placeRow(kind, i, ic, name, sub, d) {
+    return '<div class="item" onclick="R.choose(\'' + kind + "'," + i + ')"><div class="ic">' + ic + '</div><div><div class="nm">' + esc(name) + "</div>" + (sub ? '<div class="sb">' + esc(sub) + "</div>" : "") + "</div>" + (d != null ? '<div class="dist">' + fmtD(d) + "</div>" : "") + "</div>";
+  }
+
+  let LIST = [];
+  function renderList() {
+    const raw = (document.getElementById("q") || {}).value || "";
+    const q = norm(raw.trim());
+    const c = D.center;
+    LIST = [];
+    let h = "";
+    const add = (ic, p, sub, d) => { LIST.push(p); return placeRow("p", LIST.length - 1, ic, p.name, sub, d); };
+    if (!q) {
+      if (MY && editing !== "home" && editing !== "work") h += add("📍", MY, "aktuální poloha");
+      for (const k of Object.keys(SLOT)) if (ST.fav[k] && editing !== k) h += add(SLOT[k].split(" ")[0], ST.fav[k], SLOT[k].split(" ")[1]);
+      if (ST.recent.length) { h += '<div class="sec">Naposledy</div>'; for (const p of ST.recent) h += add("🕘", p); }
+      if (D.loc) {
+        const near = STOPS.map(s => ({ s, d: dist(D.loc[0], D.loc[1], s.lat, s.lon) })).sort((a, b) => a.d - b.d).slice(0, 6).filter(x => x.d < 3000);
+        if (near.length) { h += '<div class="sec">📍 Zastávky v okolí</div>'; for (const x of near) h += add(SEMO[x.s.t] || "🚏", { name: x.s.n, lat: x.s.lat, lon: x.s.lon }, x.s.m, x.d); }
+      }
+    } else {
+      const a = [], b = [];
+      for (const s of STOPS) { const p = s.k.indexOf(q); if (p === 0) a.push(s); else if (p > 0 && /[ ,.\-]/.test(s.k[p - 1])) b.push(s); }
+      const byD = (x, y) => dist(c[0], c[1], x.lat, x.lon) - dist(c[0], c[1], y.lat, y.lon);
+      const r = a.sort(byD).concat(b.sort(byD)).slice(0, 12);
+      if (r.length) { h += '<div class="sec">🚏 Zastávky</div>'; for (const s of r) h += add(SEMO[s.t] || "🚏", { name: s.n, lat: s.lat, lon: s.lon }, s.m, dist(c[0], c[1], s.lat, s.lon)); }
+      if (raw.trim().length >= 3) {
+        h += '<div class="sec">🏠 Adresy a místa' + (addrQ !== raw.trim() ? " – hledám…" : "") + "</div>";
+        if (addrQ === raw.trim()) {
+          if (addr.length) for (const p of addr) h += add("📌", p, p.sub, dist(c[0], c[1], p.lat, p.lon));
+          else h += '<div class="item"><div class="sb">Nic nenalezeno</div></div>';
+        }
+      }
+    }
+    document.getElementById("list").innerHTML = h;
+  }
+
+  function onInput() {
+    renderList(); clearTimeout(timer);
+    const raw = document.getElementById("q").value.trim();
+    if (raw.length >= 3) timer = setTimeout(() => searchAddr(raw), 450);
+  }
+
+  async function searchAddr(raw) {
+    try {
+      const url = "https://photon.komoot.io/api/?limit=7&lat=" + D.center[0] + "&lon=" + D.center[1] + "&q=" + encodeURIComponent(raw);
+      const js = await (await fetch(url)).json();
+      const q = document.getElementById("q");
+      if (!q || q.value.trim() !== raw) return;
+      const seen = new Set();
+      addr = (js.features || []).map(f => {
+        const p = f.properties || {};
+        const street = p.street ? p.street + (p.housenumber ? " " + p.housenumber : "") : "";
+        const name = p.name && p.name !== p.street ? p.name + (street ? ", " + street : "") : (street || p.name || "");
+        const sub = [p.district || p.locality, p.city || p.county].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(", ");
+        return { name, sub, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0] };
+      }).filter(a => { const k = a.name + "|" + a.sub; if (!a.name || seen.has(k)) return false; seen.add(k); return true; });
+    } catch (e) { addr = []; }
+    addrQ = raw;
+    renderList();
+  }
+
+  // --- detail spojení ---
+  function stRow(cls, color, time, sched, name, pf) {
+    const late = sched && time && Math.round((time - sched) / 60000) > 0;
+    const tm = late ? '<b class="late">' + hm(time) + "</b><s>" + hm(sched) + "</s>" : hm(time || sched);
+    return '<div class="st ' + cls + '" style="--c:' + color + '"><div class="tm">' + tm + '</div><div class="ln"></div><div class="sn">' + esc(name) + (pf ? '<span class="pf">nást. ' + esc(pf) + "</span>" : "") + "</div></div>";
+  }
+
+  function renderDetail() {
+    const it = results[sel];
+    let h = '<div class="top"><div class="back" onclick="R.backToList()">‹ Spojení</div><div class="r1"><b>' + hm(it.start) + " → " + hm(it.end) + '</b><span class="dur">' + mins(it.dur) + " min</span></div>"
+      + '<div class="r3">' + esc(from.name) + " → " + esc(to.name) + "</div></div>";
+    it.legs.forEach((l, li) => {
+      if (l.walk) {
+        if (l.dur >= 30 || l.dist > 0) h += '<div class="walk">🚶 Pěšky ' + mins(l.dur) + " min" + (l.dist ? " (" + fmtD(l.dist) + ")" : "") + (li === it.legs.length - 1 ? " do cíle" : "") + "</div>";
+        else h += '<div class="walk">↔ přestup</div>';
+        return;
+      }
+      const n = l.stops.length;
+      h += '<div class="leg"><div class="lh">' + badge(l) + " <span>→ " + esc(l.head) + "</span>" + (l.cancelled ? ' <span class="late">zrušeno</span>' : "") + "</div>";
+      h += stRow("first", l.color, l.from.time, l.from.sched, l.from.name, l.from.track);
+      h += '<div id="mid' + li + '" style="display:none">' + l.stops.map(s => stRow("mid", l.color, s.time, null, s.name)).join("") + "</div>";
+      if (n) h += '<div class="tog" onclick="R.toggle(' + li + ')">' + n + (n === 1 ? " zastávka" : n < 5 ? " zastávky" : " zastávek") + " ▸</div>";
+      h += stRow("last", l.color, l.to.time, l.to.sched, l.to.name, l.to.track);
+      h += '<div class="r3" style="padding:2px 0 8px 94px">' + (l.rt ? "🟢 online data" : "dle jízdního řádu") + "</div></div>";
+    });
+    if (!to.my) h += '<div class="sec">Uložit cíl „' + esc(to.name) + '“</div><div class="acts">' + Object.keys(SLOT).map(k => '<div class="chip" onclick="R.saveFav(\'' + k + '\')">' + SLOT[k] + "</div>").join("") + "</div>";
+    h += '<div class="sec">Otevřít jinde</div><div class="acts"><div class="chip" onclick="R.maps(\'apple\')">🗺 Apple Mapy</div><div class="chip" onclick="R.maps(\'google\')">🌐 Google Mapy</div></div>';
+    h += foot();
+    app.innerHTML = h;
+    window.scrollTo(0, 0);
+  }
+
+  // --- akce ---
+  function isoOf(v) { return v ? new Date(v).toISOString() : null; }
+  function localNow() { const d = new Date(Date.now() + 10 * 60000); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+  function lastQuery() {
+    return { from: { lat: from.lat, lon: from.lon }, to: { lat: to.lat, lon: to.lon }, time: when === "now" ? null : isoOf(whenVal), arriveBy: when === "arr" };
+  }
+  function remember(p) {
+    if (!p || p.my) return;
+    const k = { name: p.name, lat: p.lat, lon: p.lon };
+    ST.recent = [k].concat(ST.recent.filter(r => r.name !== k.name)).slice(0, 8);
+    store();
+  }
+
+  window.R = {
+    edit(k) { editing = k; view = "edit"; addr = []; addrQ = ""; renderEdit(); },
+    cancel() { view = "form"; renderForm(); },
+    choose(_, i) {
+      const p = LIST[i];
+      if (editing === "home" || editing === "work") { ST.fav[editing] = { name: p.name, lat: p.lat, lon: p.lon }; store(); to = ST.fav[editing]; }
+      else if (editing === "from") from = p; else to = p;
+      view = "form"; results = null; error = null;
+      if (from && to) R.search(); else renderForm();
+    },
+    swap() { const t = from; from = to; to = t; results = null; renderForm(); if (from && to) R.search(); },
+    when(k) { when = k; if (k !== "now" && !whenVal) whenVal = localNow(); renderForm(); },
+    setDt(v) { whenVal = v; },
+    slot(k) { if (ST.fav[k]) { to = ST.fav[k]; if (from) R.search(); else renderForm(); } else R.edit(k); },
+    recent(i) { to = ST.recent[i]; if (from) R.search(); else renderForm(); },
+    async search() {
+      if (!from || !to || loading) return;
+      if (dist(from.lat, from.lon, to.lat, to.lon) < 150) { results = null; error = "Start a cíl jsou skoro na stejném místě."; renderForm(); return; }
+      loading = true; error = null; results = null; nextCur = null; renderForm();
+      try { const r = await send("plan", lastQuery()); results = r.its; nextCur = r.next; remember(to); }
+      catch (e) { error = e.message; }
+      loading = false; renderForm();
+    },
+    async more() {
+      if (!nextCur || loading) return;
+      loading = true; renderForm();
+      try { const q = lastQuery(); q.cursor = nextCur; const r = await send("plan", q); results = results.concat(r.its); nextCur = r.next; }
+      catch (e) { error = e.message; }
+      loading = false; renderForm();
+    },
+    detail(i) { sel = i; view = "detail"; renderDetail(); },
+    backToList() { view = "form"; renderForm(); },
+    toggle(li) { const el = document.getElementById("mid" + li); el.style.display = el.style.display === "none" ? "block" : "none"; },
+    saveFav(k) { ST.fav[k] = { name: to.name, lat: to.lat, lon: to.lon }; store(); const b = event && event.target; if (b) b.textContent = "✅ " + SLOT[k]; },
+    maps(kind) {
+      const a = from.lat + "," + from.lon, b = to.lat + "," + to.lon;
+      send("open", { url: kind === "apple" ? "https://maps.apple.com/?saddr=" + a + "&daddr=" + b + "&dirflg=r"
+        : "https://www.google.com/maps/dir/?api=1&origin=" + a + "&destination=" + b + "&travelmode=transit" });
+    },
+    open(url) { send("open", { url }); }
+  };
+
+  renderForm();
+  if (from && to) R.search();
+  else if (!to) setTimeout(() => R.edit("to"), 50);
+}
+
+// ---------- WIDGET „Cesta do cíle“ (parametr T:Domů / T:Práce) ----------
+function routeSlot(name) {
+  const n = String(name || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  if (!n || /^(dom|home)/.test(n)) return "home";
+  if (/^(prac|work)/.test(n)) return "work";
+  return null;
+}
+
+async function loadRouteWidget(slotName) {
+  const state = loadRouteState();
+  const slot = routeSlot(slotName);
+  const target = slot ? state.fav[slot] : (state.recent || []).find(r => r.name.toLowerCase().startsWith(String(slotName).toLowerCase()));
+  const label = slot === "work" ? "Práce" : slot === "home" ? "Domů" : (target ? target.name : slotName);
+  if (!target) return { label, slot, its: [], error: "Ulož si cíl „" + label + "“ v aplikaci (🧭 Trasa)" };
+  let loc = await getLocation();
+  let from = loc ? { lat: loc.latitude, lon: loc.longitude } : (state.lastLoc ? { lat: state.lastLoc[0], lon: state.lastLoc[1] } : null);
+  if (loc) { state.lastLoc = [loc.latitude, loc.longitude]; saveRouteState(state); }
+  if (!from) return { label, slot, its: [], error: "Neznám tvou polohu (povol Scriptable polohu i pro widgety)" };
+  const far = Math.hypot((target.lat - from.lat) * 111320, (target.lon - from.lon) * 111320 * Math.cos(from.lat * Math.PI / 180));
+  if (far < 200) return { label, slot, its: [], error: "Jsi v cíli 🙂" };
+  try {
+    const r = await planRoute(from, target, { n: 5 });
+    return { label, slot, its: r.its.filter(it => it.end > Date.now()), error: null };
+  } catch (e) { return { label, slot, its: [], error: e.message }; }
+}
+
+async function buildRouteWidget(r) {
+  const w = new ListWidget();
+  w.backgroundColor = Color.dynamic(new Color("#FFFFFF"), new Color("#1C1C1E"));
+  w.setPadding(12, 12, 12, 12);
+  w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);
+  const base = "scriptable:///run/" + encodeURIComponent(Script.name());
+  w.url = base + "?action=route" + (r.slot ? "&to=" + r.slot : "");
+  const textColor = Color.dynamic(Color.black(), Color.white());
+  const small = family === "small";
+
+  const header = w.addStack();
+  header.centerAlignContent();
+  header.backgroundColor = Color.dynamic(new Color("#F2F2F7"), new Color("#2C2C2E"));
+  header.cornerRadius = 8;
+  header.setPadding(4, 8, 4, 8);
+  const ic = sym(r.slot === "work" ? "briefcase.fill" : r.slot === "home" ? "house.fill" : "mappin.circle.fill");
+  if (ic) { const i = header.addImage(ic.image); i.imageSize = new Size(13, 13); i.tintColor = new Color("#007AFF"); header.addSpacer(5); }
+  const t = header.addText((small ? "" : "Cesta: ") + r.label);
+  t.font = Font.boldSystemFont(small ? 12 : 14); t.textColor = textColor; t.lineLimit = 1;
+  header.addSpacer();
+  const upd = header.addText(hhmm(new Date()));
+  upd.font = Font.systemFont(10); upd.textColor = Color.gray();
+  w.addSpacer(7);
+
+  if (r.error || !r.its.length) {
+    const e = w.addText(r.error ? (r.error.startsWith("Jsi") ? r.error : "⚠️ " + r.error) : "Žádné spojení nenalezeno");
+    e.font = Font.systemFont(12); e.textColor = r.error && !r.error.startsWith("Jsi") ? Color.red() : textColor;
+    w.addSpacer();
+    return w;
+  }
+
+  const max = { small: 2, medium: 3, large: 6, extraLarge: 6 }[family] || 3;
+  for (const it of r.its.slice(0, max)) {
+    const ride = firstRide(it);
+    const dep = ride ? new Date(ride.from.time) : new Date(it.start);
+    const late = ride && ride.from.sched ? Math.round((ride.from.time - ride.from.sched) / 60000) : 0;
+    const row = w.addStack();
+    row.centerAlignContent();
+    const tt = row.addText(hhmm(dep));
+    tt.font = Font.boldMonospacedSystemFont(13);
+    tt.textColor = late > 0 ? Color.red() : textColor;
+    row.addSpacer(6);
+    const rides = it.legs.filter(l => !l.walk);
+    for (const l of rides.slice(0, small ? 2 : 3)) { addBadge(row, { short_name: l.line, type: l.type, color: l.color }, true); row.addSpacer(3); }
+    if (!rides.length) { const wk = row.addText("🚶 pěšky"); wk.font = Font.systemFont(12); wk.textColor = textColor; }
+    row.addSpacer();
+    const arr = row.addText("→" + hhmm(new Date(it.end)));
+    arr.font = Font.boldMonospacedSystemFont(12);
+    arr.textColor = textColor;
+    if (!small && ride) {
+      const sub = w.addStack();
+      sub.centerAlignContent();
+      const walk0 = it.legs[0].walk ? Math.round(it.legs[0].dur / 60) : 0;
+      const s1 = sub.addText((walk0 ? "🚶" + walk0 + " min · " : "") + ride.from.name + (late > 0 ? " · +" + late + " min" : "") + " · ");
+      s1.font = Font.systemFont(10); s1.textColor = Color.gray(); s1.lineLimit = 1;
+      const cd = sub.addDate(dep);
+      cd.applyRelativeStyle();
+      cd.font = Font.systemFont(10); cd.textColor = Color.gray();
+    }
+    w.addSpacer(small ? 4 : 6);
+  }
+  w.addSpacer();
+  return w;
+}
+
 // ---------- WIDGET ----------
 function addBadge(parent, route, small) {
   const color = lineColor(route);
@@ -458,7 +980,9 @@ async function buildWidget(stop, deps, error) {
   w.url = base;
 
   const textColor = Color.dynamic(Color.black(), Color.white());
-  const header = w.addStack();
+  const top = w.addStack();
+  top.centerAlignContent();
+  const header = top.addStack();
   header.centerAlignContent();
   header.url = base + "?action=pick";           // klepnutí na název = změna zastávky
   header.backgroundColor = Color.dynamic(new Color("#F2F2F7"), new Color("#2C2C2E"));
@@ -483,6 +1007,15 @@ async function buildWidget(stop, deps, error) {
   const upd = header.addText((stop.city === "wroclaw" && family !== "small" ? "dle JŘ · " : "") + hhmm(new Date()));
   upd.font = Font.systemFont(10);
   upd.textColor = Color.gray();
+  const compass = sym("location.north.circle.fill");
+  if (compass && family !== "small") {               // 🧭 = hledání trasy
+    top.addSpacer(6);
+    const rb = top.addStack();
+    rb.url = base + "?action=route";
+    const ri = rb.addImage(compass.image);
+    ri.imageSize = new Size(22, 22);
+    ri.tintColor = new Color("#007AFF");
+  }
   w.addSpacer(7);
 
   if (error || !deps.length) {
@@ -738,6 +1271,13 @@ async function showTable(stop, deps, error) {
   c.titleColor = Color.blue();
   table.addRow(change);
 
+  const route = new UITableRow();
+  route.dismissOnSelect = true;
+  route.onSelect = () => { next = { action: "route" }; };
+  const rt = route.addText("🧭 Trasa – kam pojedeš?");
+  rt.titleColor = Color.blue();
+  table.addRow(route);
+
   if (error) { const r = new UITableRow(); r.addText("⚠️ " + error); table.addRow(r); }
   const EMO = { 0: "🚋", 1: "🚇", 2: "🚆", 3: "🚌", 4: "⛴️", 7: "🚡", 11: "🚎" };
   const now = Date.now();
@@ -772,7 +1312,9 @@ async function load(stop) {
   } catch (e) { return { deps: [], error: e.message }; }
 }
 
-if (config.runsInWidget) {
+if (config.runsInWidget && ROUTE_PARAM) {
+  Script.setWidget(await buildRouteWidget(await loadRouteWidget(ROUTE_PARAM[2])));
+} else if (config.runsInWidget) {
   const stop = currentStop();
   const { deps, error } = await load(stop);
   Script.setWidget(await buildWidget(stop, deps, error));
@@ -780,6 +1322,7 @@ if (config.runsInWidget) {
   const q = args.queryParameters || {};
   let next = null;
   if (q.action === "pick") next = { action: "pick" };
+  if (q.action === "route") next = { action: "route", to: q.to || null };
   if (q.action === "trip" && q.d) {
     try { next = { action: "trip", info: JSON.parse(q.d) }; } catch (e) {
       try { next = { action: "trip", info: JSON.parse(decodeURIComponent(q.d)) }; } catch (e2) {}
@@ -788,6 +1331,7 @@ if (config.runsInWidget) {
   while (true) {
     if (next && next.action === "pick") await pickStop();
     if (next && next.action === "trip") await showTrip(next.info, currentStop().name);
+    if (next && next.action === "route") await showRoute({ to: next.to || null });
     const stop = currentStop();
     const { deps, error } = await load(stop);
     next = await showTable(stop, deps, error);
