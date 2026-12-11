@@ -5,7 +5,7 @@
 //
 // • Klepnutí na název zastávky ve widgetu → vyhledávání zastávky s našeptávačem (nahoře výběr Praha/Wrocław)
 // • Klepnutí jinam → tabulka odjezdů (a tlačítko „Změnit zastávku“)
-// • 🧭 ve widgetu / „Trasa“ v tabulce → hledání spojení z A do B (oblíbené cíle Domů a Práce)
+// • ➕ ve widgetu / „Přidat cíl“ v tabulce → trasa z vybrané zastávky do cíle (oblíbené cíle Domů a Práce)
 // • Parametr widgetu (nepovinný):  Název;počet;linky   např.  Anděl;6;9,12,20
 //   – Wrocław: před název dej „W:“, např.  W:Rynek;6
 //   – prázdný název (např. „;6“) = použije zastávku vybranou ve vyhledávání
@@ -519,9 +519,16 @@ async function showRoute(preset) {
   try { stops.wroclaw = (await loadWroStops()).map(s => [s.n, s.m, s.t[0] || "bus", s.lat, s.lon]); } catch (e) { stops.wroclaw = []; }
   const loc = await getLocation();
   if (loc) { state.lastLoc = [loc.latitude, loc.longitude]; saveRouteState(state); }
-  const city = CITIES[currentStop().city] || CITIES.praha;
+  const cur = currentStop();
+  const city = CITIES[cur.city] || CITIES.praha;
+  preset = preset || {};
+  if (preset.fromStop) {                         // ➕ z tabulky/widgetu: start = vybraná zastávka
+    const list = cur.city === "wroclaw" ? stops.wroclaw : stops.praha;
+    const s = list.find(x => x[0] === cur.name) || list.find(x => x[0].toLowerCase() === String(cur.name).toLowerCase());
+    if (s) preset.from = { name: s[0], lat: s[3], lon: s[4] };
+  }
   const D = {
-    stops, loc: loc ? [loc.latitude, loc.longitude] : null, state, preset: preset || {},
+    stops, loc: loc ? [loc.latitude, loc.longitude] : null, state, preset,
     center: loc ? [loc.latitude, loc.longitude] : [city.lat, city.lon], now: Date.now()
   };
   const data = JSON.stringify(D).replace(/</g, "\\u003c");
@@ -635,7 +642,7 @@ function routePage(D) {
   const SLOT = { home: "🏠 Domů", work: "💼 Práce" };
   const STOPS = [];
   for (const c of Object.keys(D.stops)) for (const s of D.stops[c]) STOPS.push({ n: s[0], m: s[1], t: s[2], lat: s[3], lon: s[4], k: norm(s[0] + " " + s[1]) });
-  let from = MY, to = null, when = "now", whenVal = "";
+  let from = D.preset.from || MY, to = null, when = "now", whenVal = "";
   let view = "form", editing = null, results = null, nextCur = null, error = null, loading = false, sel = null;
   let addr = [], addrQ = "", timer = null;
 
@@ -668,7 +675,7 @@ function routePage(D) {
 
   function renderForm() {
     const f = from ? esc(from.name) : '<span class="v ph">Vyber místo</span>';
-    let h = '<div class="top"><h1>🧭 Trasa</h1><div class="card"><div class="fields">'
+    let h = '<div class="top"><h1>➕ Trasa do cíle</h1><div class="card"><div class="fields">'
       + '<div class="fld" onclick="R.edit(\'from\')"><span class="lb">Odkud</span><span class="v' + (from ? "" : " ph") + '">' + (from ? (from.my ? "📍 " : "") + esc(from.name) : "Vyber místo") + "</span></div>"
       + '<div class="fld" onclick="R.edit(\'to\')"><span class="lb">Kam</span><span class="v' + (to ? "" : " ph") + '">' + (to ? esc(to.name) : "Kam pojedeš?") + "</span></div>"
       + '</div><div class="swap" onclick="R.swap()">⇅</div></div>'
@@ -869,7 +876,7 @@ async function loadRouteWidget(slotName) {
   const slot = routeSlot(slotName);
   const target = slot ? state.fav[slot] : (state.recent || []).find(r => r.name.toLowerCase().startsWith(String(slotName).toLowerCase()));
   const label = slot === "work" ? "Práce" : slot === "home" ? "Domů" : (target ? target.name : slotName);
-  if (!target) return { label, slot, its: [], error: "Ulož si cíl „" + label + "“ v aplikaci (🧭 Trasa)" };
+  if (!target) return { label, slot, its: [], error: "Ulož si cíl „" + label + "“ v aplikaci (➕ Přidat cíl)" };
   let loc = await getLocation();
   let from = loc ? { lat: loc.latitude, lon: loc.longitude } : (state.lastLoc ? { lat: state.lastLoc[0], lon: state.lastLoc[1] } : null);
   if (loc) { state.lastLoc = [loc.latitude, loc.longitude]; saveRouteState(state); }
@@ -1007,11 +1014,11 @@ async function buildWidget(stop, deps, error) {
   const upd = header.addText((stop.city === "wroclaw" && family !== "small" ? "dle JŘ · " : "") + hhmm(new Date()));
   upd.font = Font.systemFont(10);
   upd.textColor = Color.gray();
-  const compass = sym("location.north.circle.fill");
-  if (compass && family !== "small") {               // 🧭 = hledání trasy
+  const compass = sym("plus.circle.fill");
+  if (compass && family !== "small") {               // ➕ = přidat cíl → trasa z této zastávky
     top.addSpacer(6);
     const rb = top.addStack();
-    rb.url = base + "?action=route";
+    rb.url = base + "?action=route&from=stop";
     const ri = rb.addImage(compass.image);
     ri.imageSize = new Size(22, 22);
     ri.tintColor = new Color("#007AFF");
@@ -1264,19 +1271,19 @@ async function showTable(stop, deps, error) {
     + (stop.city === "wroclaw" ? " · časy dle jízdního řádu" : "") + " · klepni na spoj pro trasu");
   table.addRow(h);
 
+  const route = new UITableRow();
+  route.dismissOnSelect = true;
+  route.onSelect = () => { next = { action: "route", fromStop: true }; };
+  const rt = route.addText("➕ Přidat cíl", "trasa z " + stop.name + " kamkoli");
+  rt.titleColor = Color.blue();
+  table.addRow(route);
+
   const change = new UITableRow();
   change.dismissOnSelect = true;
   change.onSelect = () => { next = { action: "pick" }; };
   const c = change.addText("🔍 Změnit zastávku / město");
   c.titleColor = Color.blue();
   table.addRow(change);
-
-  const route = new UITableRow();
-  route.dismissOnSelect = true;
-  route.onSelect = () => { next = { action: "route" }; };
-  const rt = route.addText("🧭 Trasa – kam pojedeš?");
-  rt.titleColor = Color.blue();
-  table.addRow(route);
 
   if (error) { const r = new UITableRow(); r.addText("⚠️ " + error); table.addRow(r); }
   const EMO = { 0: "🚋", 1: "🚇", 2: "🚆", 3: "🚌", 4: "⛴️", 7: "🚡", 11: "🚎" };
@@ -1322,7 +1329,7 @@ if (config.runsInWidget && ROUTE_PARAM) {
   const q = args.queryParameters || {};
   let next = null;
   if (q.action === "pick") next = { action: "pick" };
-  if (q.action === "route") next = { action: "route", to: q.to || null };
+  if (q.action === "route") next = { action: "route", to: q.to || null, fromStop: q.from === "stop" };
   if (q.action === "trip" && q.d) {
     try { next = { action: "trip", info: JSON.parse(q.d) }; } catch (e) {
       try { next = { action: "trip", info: JSON.parse(decodeURIComponent(q.d)) }; } catch (e2) {}
@@ -1331,7 +1338,7 @@ if (config.runsInWidget && ROUTE_PARAM) {
   while (true) {
     if (next && next.action === "pick") await pickStop();
     if (next && next.action === "trip") await showTrip(next.info, currentStop().name);
-    if (next && next.action === "route") await showRoute({ to: next.to || null });
+    if (next && next.action === "route") await showRoute({ to: next.to || null, fromStop: !!next.fromStop });
     const stop = currentStop();
     const { deps, error } = await load(stop);
     next = await showTable(stop, deps, error);
