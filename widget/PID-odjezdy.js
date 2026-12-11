@@ -1,7 +1,7 @@
 // Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
 // icon-color: blue; icon-glyph: train;
-// PID odjezdy – widget pro Scriptable (iOS)  v10
+// PID odjezdy – widget pro Scriptable (iOS)  v11
 // Data: Praha = Golemio API (live) + seznam zastávek z data.pid.cz
 //       Wrocław = jízdní řád MPK (GTFS převedený GitHub Action) + live polohy vozů z mpk.wroc.pl
 //       Trasy (vyhledání spojení) = Transitous (api.transitous.org, MOTIS), Praha i Wrocław
@@ -22,6 +22,7 @@ const WROCLAW_DATA = "https://kosoldrich-hash.github.io/wroclaw-odjezdy"; // adr
 const UPDATE_REPO = "kosoldrich-hash/wroclaw-odjezdy";      // odkud se stahuje aktualizace (GitHub)
 const UPDATE_BRANCH = "claude/project-thread-tli33q";
 const UPDATE_FILE = "widget/PID-odjezdy.js";
+const AUTO_UPDATE_DAYS = 7;                                // automatická aktualizace jednou za 7 dní (0 = vypnuto)
 // =====================
 
 const fm = FileManager.local();
@@ -1279,38 +1280,88 @@ ${error ? `<div class="err">⚠️ ${esc(error)}</div>` : ""}
 }
 
 // ---------- AKTUALIZACE SKRIPTU ----------
+const UPDATE_STATE = fm.joinPath(DIR, "pid-aktualizace.json");
+const verOf = txt => { const m = String(txt).match(/PID odjezdy[^\n]*\s(v\d+)\s*\n/); return m ? m[1] : null; };
+
+async function downloadLatest() {
+  // nejdřív zjistí poslední commit → stáhne přesně ten (obejde 5min cache GitHubu)
+  let ref = UPDATE_BRANCH, sha = null;
+  try {
+    const sr = new Request("https://api.github.com/repos/" + UPDATE_REPO + "/commits/" + UPDATE_BRANCH);
+    sr.headers = { "Accept": "application/vnd.github.sha" };
+    sr.timeoutInterval = 10;
+    const t = (await sr.loadString()).trim();
+    if (sr.response.statusCode === 200 && /^[0-9a-f]{40}$/.test(t)) ref = sha = t;
+  } catch (e) {}
+  const req = new Request("https://raw.githubusercontent.com/" + UPDATE_REPO + "/" + ref + "/" + UPDATE_FILE + "?t=" + Date.now());
+  req.timeoutInterval = 30;
+  let code = await req.loadString();
+  // kontrola, že soubor je celý (začátek i konec skriptu)
+  if (req.response.statusCode !== 200 || !verOf(code) || !code.trim().endsWith("Script.complete();"))
+    throw new Error("stažení selhalo (" + req.response.statusCode + ")");
+  code = code.replace('const API_KEY = "SEM_VLOZ_KLIC";', 'const API_KEY = "' + API_KEY + '";');
+  return { code, sha };
+}
+
+function scriptPath() {
+  const file = Script.name() + ".js";
+  let f = FileManager.iCloud(), path = f.joinPath(f.documentsDirectory(), file);
+  if (!f.fileExists(path)) { f = FileManager.local(); path = f.joinPath(f.documentsDirectory(), file); }
+  return { f, path };
+}
+
+function loadUpdateState() {
+  try { if (fm.fileExists(UPDATE_STATE)) return JSON.parse(fm.readString(UPDATE_STATE)); } catch (e) {}
+  return {};
+}
+
+// zapíše novou verzi; vrací [stará, nová] nebo null, když je to stejný kód
+function installCode(code) {
+  const { f, path } = scriptPath();
+  const old = f.fileExists(path) ? f.readString(path) : "";
+  if (old === code) return null;
+  f.writeString(path, code);
+  return [verOf(old), verOf(code)];
+}
+
 async function updateScript() {
   const a = new Alert();
   try {
-    // nejdřív zjistí poslední commit → stáhne přesně ten (obejde 5min cache GitHubu)
-    let ref = UPDATE_BRANCH;
-    try {
-      const sr = new Request("https://api.github.com/repos/" + UPDATE_REPO + "/commits/" + UPDATE_BRANCH);
-      sr.headers = { "Accept": "application/vnd.github.sha" };
-      const sha = (await sr.loadString()).trim();
-      if (sr.response.statusCode === 200 && /^[0-9a-f]{40}$/.test(sha)) ref = sha;
-    } catch (e) {}
-    const req = new Request("https://raw.githubusercontent.com/" + UPDATE_REPO + "/" + ref + "/" + UPDATE_FILE + "?t=" + Date.now());
-    req.timeoutInterval = 30;
-    let code = await req.loadString();
-    if (req.response.statusCode !== 200 || !code.includes("PID odjezdy")) throw new Error("stažení selhalo (" + req.response.statusCode + ")");
-    code = code.replace('const API_KEY = "SEM_VLOZ_KLIC";', 'const API_KEY = "' + API_KEY + '";');
-    const file = Script.name() + ".js";
-    let f = FileManager.iCloud(), path = f.joinPath(f.documentsDirectory(), file);
-    if (!f.fileExists(path)) { f = FileManager.local(); path = f.joinPath(f.documentsDirectory(), file); }
-    const verOf = txt => { const m = String(txt).match(/PID odjezdy[^\n]*\s(v\d+)\s*\n/); return m ? [m[1]] : null; };
-    const oldVer = verOf(f.fileExists(path) ? f.readString(path) : "");
-    const newVer = verOf(code);
-    f.writeString(path, code);
-    a.title = "✅ Aktualizováno";
-    a.message = (oldVer ? oldVer[0].trim() + " → " : "") + (newVer ? newVer[0].trim() : "nová verze")
-      + ". Zavři skript a spusť ho znovu.";
+    const { code, sha } = await downloadLatest();
+    const r = installCode(code);
+    const st = loadUpdateState(); st.last = Date.now(); if (sha) st.sha = sha;
+    fm.writeString(UPDATE_STATE, JSON.stringify(st));
+    if (!r) { a.title = "👍 Máš nejnovější verzi"; a.message = verOf(code) || ""; }
+    else {
+      a.title = "✅ Aktualizováno";
+      a.message = (r[0] ? r[0] + " → " : "") + (r[1] || "nová verze") + ". Zavři skript a spusť ho znovu.";
+    }
   } catch (e) {
     a.title = "⚠️ Aktualizace se nepovedla";
     a.message = e.message;
   }
   a.addAction("OK");
   await a.present();
+}
+
+// automatická kontrola jednou za AUTO_UPDATE_DAYS dní (při běhu widgetu i aplikace)
+async function autoUpdate() {
+  if (!AUTO_UPDATE_DAYS) return;
+  const st = loadUpdateState();
+  if (st.last && Date.now() - st.last < AUTO_UPDATE_DAYS * 24 * 3600 * 1000) return;
+  st.last = Date.now();
+  fm.writeString(UPDATE_STATE, JSON.stringify(st)); // i při chybě zkusí znovu až za týden
+  try {
+    const { code, sha } = await downloadLatest();
+    if (sha) { st.sha = sha; fm.writeString(UPDATE_STATE, JSON.stringify(st)); }
+    const r = installCode(code);
+    if (r && r[0] !== r[1]) {
+      const n = new Notification();
+      n.title = "PID odjezdy aktualizováno";
+      n.body = (r[0] ? r[0] + " → " : "") + (r[1] || "nová verze") + ". Projeví se při dalším spuštění.";
+      n.schedule();
+    }
+  } catch (e) {}
 }
 
 // ---------- TABULKA V APLIKACI ----------
@@ -1383,6 +1434,8 @@ async function load(stop) {
     return { deps: await fetchDepartures(stop), error: null };
   } catch (e) { return { deps: [], error: e.message }; }
 }
+
+await Promise.race([autoUpdate(), new Promise(r => Timer.schedule(15000, false, r))]);
 
 if (config.runsInWidget && ROUTE_PARAM) {
   Script.setWidget(await buildRouteWidget(await loadRouteWidget(ROUTE_PARAM[2])));
